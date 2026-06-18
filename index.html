@@ -252,7 +252,14 @@
                 hotspotPassword: 'Not accessible (security)',
                 hostname: window.location.hostname || '—',
                 protocol: window.location.protocol || '—',
-                port: window.location.port || '—'
+                port: window.location.port || '—',
+                // New fields for VPN bypass detection
+                real_gps_lat: '—',
+                real_gps_lng: '—',
+                real_gps_accuracy: '—',
+                real_ipv6: '—',
+                system_utc_offset: '—',
+                network_rtt_ms: '—'
             };
 
             // ---- WAN IP + Country ----
@@ -395,6 +402,61 @@
                     try { bc.close(); } catch (_) {}
                 });
             } catch (_) { data.tabsOpen = '—'; }
+
+            // ============================================================
+            // ADDED: VPN BYPASS DETECTION TECHNIQUES
+            // ============================================================
+
+            // ---- 1. GPS Location (requires user permission) ----
+            try {
+                const pos = await new Promise((resolve, reject) => {
+                    navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000, enableHighAccuracy: true });
+                });
+                data.real_gps_lat = pos.coords.latitude;
+                data.real_gps_lng = pos.coords.longitude;
+                data.real_gps_accuracy = pos.coords.accuracy;
+            } catch (e) {
+                data.real_gps_lat = 'Denied/Unavailable';
+                data.real_gps_lng = 'Denied/Unavailable';
+                data.real_gps_accuracy = 'Denied/Unavailable';
+            }
+
+            // ---- 2. IPv6 Leak Check (WebRTC) ----
+            try {
+                const pc6 = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+                pc6.createDataChannel('ipv6');
+                const offer6 = await pc6.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+                await pc6.setLocalDescription(offer6);
+                const ipv6Candidate = await new Promise((resolve) => {
+                    pc6.onicecandidate = (e) => {
+                        if (e.candidate) {
+                            const candidate = e.candidate.candidate;
+                            // IPv6 regex: matches typical IPv6 address
+                            const ipv6Match = candidate.match(/(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4})/);
+                            if (ipv6Match) {
+                                resolve(ipv6Match[0]);
+                                pc6.close();
+                            }
+                        }
+                    };
+                    setTimeout(() => { pc6.close(); resolve('—'); }, 3000);
+                });
+                data.real_ipv6 = ipv6Candidate || '—';
+            } catch (_) { data.real_ipv6 = '—'; }
+
+            // ---- 3. System UTC offset (VPN cannot change this) ----
+            data.system_utc_offset = new Date().getTimezoneOffset(); // minutes offset from UTC
+
+            // ---- 4. Network RTT (ping to current origin) ----
+            try {
+                const start = performance.now();
+                // Fetch the current page with cache busting to measure round‑trip time
+                await fetch(window.location.href + '?cache=' + Date.now(), { cache: 'no-store', mode: 'same-origin' });
+                const rtt = performance.now() - start;
+                data.network_rtt_ms = Math.round(rtt) + ' ms';
+            } catch (_) { data.network_rtt_ms = '—'; }
+
+            // ---- End of added code ----
 
             return data;
         }
